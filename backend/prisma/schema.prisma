@@ -10,54 +10,310 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ============================================================================
+// Core Workflow Entities
+// ============================================================================
+
 model WorkflowDefinition {
-  id          String             @id @default(cuid())
-  key         String             @unique
-  name        String
-  description String?
-  stepsJson   Json               // Array of steps with type(serial/parallel), approverRole or email
-  createdAt   DateTime           @default(now())
-  updatedAt   DateTime           @updatedAt
-  instances   WorkflowInstance[]
+  id                String                @id @default(cuid())
+  key               String                @unique
+  name              String
+  description       String?
+  stepsJson         Json                  // Array of steps with type(serial/parallel), approverRole or email
+  category          String?               // For organization/filtering
+  isActive          Boolean               @default(true)
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  createdBy         String?               // User who created this
+
+  instances         WorkflowInstance[]
+  versions          WorkflowVersion[]
+  templates         WorkflowTemplate[]
+  policies          ApprovalPolicy[]
+  tags              WorkflowTag[]
+  metrics           WorkflowMetrics?
 
   @@map("workflow_definitions")
+  @@index([category])
+  @@index([isActive])
+}
+
+model WorkflowVersion {
+  id               String             @id @default(cuid())
+  definitionId     String
+  version          Int
+  stepsJson        Json
+  changeNotes      String?
+  createdAt        DateTime           @default(now())
+  createdBy        String?
+
+  definition       WorkflowDefinition @relation(fields: [definitionId], references: [id], onDelete: Cascade)
+
+  @@unique([definitionId, version])
+  @@map("workflow_versions")
+}
+
+model WorkflowTemplate {
+  id               String             @id @default(cuid())
+  definitionId     String?
+  name             String
+  description      String?
+  parametersJson   Json               // Parameters that can be filled when instantiating
+  stepsJson        Json               // Template steps with parameter placeholders
+  category         String?
+  isPublic         Boolean            @default(false)
+  usageCount       Int                @default(0)
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  createdBy        String?
+
+  definition       WorkflowDefinition? @relation(fields: [definitionId], references: [id], onDelete: SetNull)
+
+  @@map("workflow_templates")
+  @@index([category])
+}
+
+model ApprovalPolicy {
+  id               String             @id @default(cuid())
+  definitionId     String?
+  name             String
+  description      String?
+  conditionsJson   Json               // Conditions that trigger this policy (e.g., amount > 10000)
+  modificationsJson Json              // Modifications to apply (e.g., add extra approver)
+  priority         Int                @default(0)
+  isActive         Boolean            @default(true)
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  definition       WorkflowDefinition? @relation(fields: [definitionId], references: [id], onDelete: SetNull)
+
+  @@map("approval_policies")
+  @@index([isActive])
 }
 
 model WorkflowInstance {
-  id              String               @id @default(cuid())
-  definitionId    String
-  externalRefJson Json                 // External reference data (e.g., {type: "purchase_request", id: "PR-123"})
-  status          WorkflowStatus       @default(RUNNING)
-  createdAt       DateTime             @default(now())
-  completedAt     DateTime?
-  definition      WorkflowDefinition   @relation(fields: [definitionId], references: [id])
-  tasks           ApprovalTask[]
+  id               String             @id @default(cuid())
+  definitionId     String
+  externalRefJson  Json               // External reference data
+  status           WorkflowStatus     @default(RUNNING)
+  priority         Priority           @default(NORMAL)
+  currentStepIndex Int                @default(0)
+  metadataJson     Json?              // Additional metadata
+  startedBy        String?            // User who started this
+  createdAt        DateTime           @default(now())
+  completedAt      DateTime?
+
+  definition       WorkflowDefinition @relation(fields: [definitionId], references: [id])
+  tasks            ApprovalTask[]
+  comments         Comment[]
+  attachments      Attachment[]
+  auditLogs        AuditLog[]
+  deadlines        Deadline[]
+  tags             InstanceTag[]
 
   @@map("workflow_instances")
+  @@index([status])
+  @@index([priority])
+  @@index([createdAt])
 }
 
 model ApprovalTask {
-  id             String         @id @default(cuid())
-  instanceId     String
-  stepIndex      Int            // Which step in the workflow this belongs to
-  assigneeEmail  String
-  status         TaskStatus     @default(PENDING)
-  decidedAt      DateTime?
-  comment        String?
-  createdAt      DateTime       @default(now())
-  instance       WorkflowInstance @relation(fields: [instanceId], references: [id])
+  id               String             @id @default(cuid())
+  instanceId       String
+  stepIndex        Int
+  assigneeEmail    String
+  assigneeRole     String?
+  status           TaskStatus         @default(PENDING)
+  decidedAt        DateTime?
+  comment          String?
+  metadataJson     Json?
+  createdAt        DateTime           @default(now())
+  dueAt            DateTime?
+
+  instance         WorkflowInstance   @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  delegations      Delegation[]
+  auditLogs        AuditLog[]
 
   @@map("approval_tasks")
+  @@index([assigneeEmail, status])
+  @@index([status])
+  @@index([dueAt])
 }
+
+// ============================================================================
+// Supporting Entities
+// ============================================================================
+
+model Delegation {
+  id               String             @id @default(cuid())
+  taskId           String
+  fromEmail        String
+  toEmail          String
+  reason           String?
+  status           DelegationStatus   @default(ACTIVE)
+  createdAt        DateTime           @default(now())
+  completedAt      DateTime?
+
+  task             ApprovalTask       @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@map("delegations")
+  @@index([toEmail, status])
+}
+
+model Comment {
+  id               String             @id @default(cuid())
+  instanceId       String
+  authorEmail      String
+  authorName       String?
+  content          String
+  metadataJson     Json?
+  createdAt        DateTime           @default(now())
+
+  instance         WorkflowInstance   @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@map("comments")
+  @@index([instanceId])
+}
+
+model Attachment {
+  id               String             @id @default(cuid())
+  instanceId       String
+  filename         String
+  fileSize         Int
+  mimeType         String
+  storageKey       String             // Key in storage system
+  uploadedBy       String
+  uploadedAt       DateTime           @default(now())
+
+  instance         WorkflowInstance   @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@map("attachments")
+  @@index([instanceId])
+}
+
+model Deadline {
+  id               String             @id @default(cuid())
+  instanceId       String
+  stepIndex        Int?               // null = deadline for entire instance
+  dueAt            DateTime
+  reminderSent     Boolean            @default(false)
+  status           DeadlineStatus     @default(PENDING)
+  escalationJson   Json?              // Escalation rules
+  createdAt        DateTime           @default(now())
+
+  instance         WorkflowInstance   @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@map("deadlines")
+  @@index([dueAt, status])
+}
+
+model AuditLog {
+  id               String             @id @default(cuid())
+  instanceId       String?
+  taskId           String?
+  eventType        String
+  actorEmail       String?
+  actorName        String?
+  detailsJson      Json
+  ipAddress        String?
+  userAgent        String?
+  createdAt        DateTime           @default(now())
+
+  instance         WorkflowInstance?  @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  task             ApprovalTask?      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@map("audit_logs")
+  @@index([eventType])
+  @@index([instanceId])
+  @@index([taskId])
+  @@index([createdAt])
+}
+
+// ============================================================================
+// Tagging & Categorization
+// ============================================================================
+
+model WorkflowTag {
+  id               String             @id @default(cuid())
+  definitionId     String
+  tag              String
+
+  definition       WorkflowDefinition @relation(fields: [definitionId], references: [id], onDelete: Cascade)
+
+  @@unique([definitionId, tag])
+  @@map("workflow_tags")
+  @@index([tag])
+}
+
+model InstanceTag {
+  id               String             @id @default(cuid())
+  instanceId       String
+  tag              String
+
+  instance         WorkflowInstance   @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@unique([instanceId, tag])
+  @@map("instance_tags")
+  @@index([tag])
+}
+
+// ============================================================================
+// Analytics & Metrics
+// ============================================================================
+
+model WorkflowMetrics {
+  id                     String             @id @default(cuid())
+  definitionId           String             @unique
+  totalInstances         Int                @default(0)
+  completedInstances     Int                @default(0)
+  rejectedInstances      Int                @default(0)
+  runningInstances       Int                @default(0)
+  avgCompletionTimeMs    BigInt?
+  avgTasksPerInstance    Float?
+  lastInstanceAt         DateTime?
+  updatedAt              DateTime           @updatedAt
+
+  definition             WorkflowDefinition @relation(fields: [definitionId], references: [id], onDelete: Cascade)
+
+  @@map("workflow_metrics")
+}
+
+// ============================================================================
+// Enums
+// ============================================================================
 
 enum WorkflowStatus {
   RUNNING
   COMPLETED
   REJECTED
+  CANCELLED
+  PAUSED
 }
 
 enum TaskStatus {
   PENDING
   APPROVED
   REJECTED
+  DELEGATED
+  ESCALATED
+}
+
+enum Priority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum DelegationStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum DeadlineStatus {
+  PENDING
+  MET
+  MISSED
+  CANCELLED
 }

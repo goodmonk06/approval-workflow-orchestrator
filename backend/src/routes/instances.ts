@@ -1,6 +1,9 @@
 import { FastifyInstance } from 'fastify';
-import { PrismaClient, WorkflowStatus } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 import { WorkflowEngine } from '../services/workflow-engine';
+import { startInstanceSchema, listInstancesQuerySchema } from '../lib/validation';
+import { handleError, NotFoundError } from '../lib/errors';
+import { logger } from '../lib/logger';
 
 export async function instancesRoutes(
   fastify: FastifyInstance,
@@ -11,60 +14,68 @@ export async function instancesRoutes(
   fastify.post<{
     Body: {
       workflowKey: string;
-      externalRef: Record<string, any>;
+      externalRef: Record<string, unknown>;
     };
   }>('/instances', async (request, reply) => {
-    const { workflowKey, externalRef } = request.body;
-
-    if (!workflowKey || !externalRef) {
-      reply.code(400);
-      return { error: 'workflowKey and externalRef are required' };
-    }
-
     try {
-      const instanceId = await engine.startWorkflow(workflowKey, externalRef);
+      const validatedData = startInstanceSchema.parse(request.body);
+
+      const instanceId = await engine.startWorkflow(
+        validatedData.workflowKey,
+        validatedData.externalRef
+      );
       const instance = await engine.getInstanceDetails(instanceId);
+
+      logger.info(
+        { instanceId, workflowKey: validatedData.workflowKey },
+        'Started workflow instance'
+      );
 
       reply.code(201);
       return { instance };
-    } catch (error: any) {
-      reply.code(400);
-      return { error: error.message };
+    } catch (error) {
+      handleError(error, reply);
     }
   });
 
   // List workflow instances
   fastify.get<{
     Querystring: {
-      status?: WorkflowStatus;
+      status?: string;
       limit?: number;
       offset?: number;
     };
   }>('/instances', async (request, reply) => {
-    const { status, limit, offset } = request.query;
+    try {
+      const validatedQuery = listInstancesQuerySchema.parse(request.query);
 
-    const instances = await engine.listInstances({
-      status,
-      limit: limit ? Number(limit) : undefined,
-      offset: offset ? Number(offset) : undefined,
-    });
+      const instances = await engine.listInstances({
+        status: validatedQuery.status,
+        limit: validatedQuery.limit,
+        offset: validatedQuery.offset,
+      });
 
-    return { instances };
+      logger.info({ count: instances.length }, 'Listed workflow instances');
+      return { instances };
+    } catch (error) {
+      handleError(error, reply);
+    }
   });
 
   // Get a specific workflow instance with full details
-  fastify.get<{ Params: { id: string } }>(
-    '/instances/:id',
-    async (request, reply) => {
+  fastify.get<{ Params: { id: string } }>('/instances/:id', async (request, reply) => {
+    try {
       const { id } = request.params;
       const instance = await engine.getInstanceDetails(id);
 
       if (!instance) {
-        reply.code(404);
-        return { error: 'Workflow instance not found' };
+        throw new NotFoundError('Workflow instance', id);
       }
 
+      logger.info({ instanceId: id }, 'Retrieved workflow instance');
       return { instance };
+    } catch (error) {
+      handleError(error, reply);
     }
-  );
+  });
 }

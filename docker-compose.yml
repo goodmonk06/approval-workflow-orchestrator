@@ -17,6 +17,50 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - approval-workflow-network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: approval-workflow-backend
+    environment:
+      DATABASE_URL: "postgresql://postgres:postgres@postgres:5432/approval_workflow?schema=public"
+      PORT: 3001
+      HOST: 0.0.0.0
+      NODE_ENV: production
+      LOG_LEVEL: info
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - approval-workflow-network
+    restart: unless-stopped
+    # For development, run migrations and seed
+    command: sh -c "npx prisma migrate deploy && npx prisma db seed && npm start"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: approval-workflow-frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://backend:3001
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - approval-workflow-network
+    restart: unless-stopped
+
+networks:
+  approval-workflow-network:
+    driver: bridge
 
 volumes:
   postgres_data:

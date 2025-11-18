@@ -1,35 +1,51 @@
 import { FastifyInstance } from 'fastify';
 import { PrismaClient } from '@prisma/client';
+import {
+  createWorkflowDefinitionSchema,
+  updateWorkflowDefinitionSchema,
+} from '../lib/validation';
+import { handleError, NotFoundError } from '../lib/errors';
+import { logger } from '../lib/logger';
+import { Metrics, METRICS } from '../lib/metrics';
 
-export async function definitionsRoutes(
-  fastify: FastifyInstance,
-  prisma: PrismaClient
-) {
+export async function definitionsRoutes(fastify: FastifyInstance, prisma: PrismaClient) {
   // List all workflow definitions
   fastify.get('/definitions', async (request, reply) => {
-    const definitions = await prisma.workflowDefinition.findMany({
-      orderBy: { createdAt: 'desc' },
-    });
-    return { definitions };
+    try {
+      const definitions = await prisma.workflowDefinition.findMany({
+        orderBy: { createdAt: 'desc' },
+      });
+
+      logger.info({ count: definitions.length }, 'Listed workflow definitions');
+      return { definitions };
+    } catch (error) {
+      handleError(error, reply);
+    }
   });
 
   // Get a single workflow definition
-  fastify.get<{ Params: { id: string } }>(
-    '/definitions/:id',
-    async (request, reply) => {
+  fastify.get<{ Params: { id: string } }>('/definitions/:id', async (request, reply) => {
+    try {
       const { id } = request.params;
       const definition = await prisma.workflowDefinition.findUnique({
         where: { id },
+        include: {
+          _count: {
+            select: { instances: true },
+          },
+        },
       });
 
       if (!definition) {
-        reply.code(404);
-        return { error: 'Workflow definition not found' };
+        throw new NotFoundError('Workflow definition', id);
       }
 
+      logger.info({ definitionId: id }, 'Retrieved workflow definition');
       return { definition };
+    } catch (error) {
+      handleError(error, reply);
     }
-  );
+  });
 
   // Create a new workflow definition
   fastify.post<{
@@ -37,35 +53,23 @@ export async function definitionsRoutes(
       key: string;
       name: string;
       description?: string;
-      stepsJson: any;
+      stepsJson: unknown;
     };
   }>('/definitions', async (request, reply) => {
-    const { key, name, description, stepsJson } = request.body;
-
-    // Validate stepsJson structure
-    if (!stepsJson || !Array.isArray(stepsJson.steps)) {
-      reply.code(400);
-      return { error: 'Invalid stepsJson: must have a "steps" array' };
-    }
-
     try {
+      const validatedData = createWorkflowDefinitionSchema.parse(request.body);
+
       const definition = await prisma.workflowDefinition.create({
-        data: {
-          key,
-          name,
-          description,
-          stepsJson,
-        },
+        data: validatedData,
       });
+
+      Metrics.counter(METRICS.WORKFLOW_CREATED, 1, { key: definition.key });
+      logger.info({ definitionId: definition.id, key: definition.key }, 'Created workflow definition');
 
       reply.code(201);
       return { definition };
-    } catch (error: any) {
-      if (error.code === 'P2002') {
-        reply.code(409);
-        return { error: 'Workflow with this key already exists' };
-      }
-      throw error;
+    } catch (error) {
+      handleError(error, reply);
     }
   });
 
@@ -75,57 +79,38 @@ export async function definitionsRoutes(
     Body: {
       name?: string;
       description?: string;
-      stepsJson?: any;
+      stepsJson?: unknown;
     };
   }>('/definitions/:id', async (request, reply) => {
-    const { id } = request.params;
-    const { name, description, stepsJson } = request.body;
-
-    // Validate stepsJson if provided
-    if (stepsJson && (!stepsJson.steps || !Array.isArray(stepsJson.steps))) {
-      reply.code(400);
-      return { error: 'Invalid stepsJson: must have a "steps" array' };
-    }
-
     try {
+      const { id } = request.params;
+      const validatedData = updateWorkflowDefinitionSchema.parse(request.body);
+
       const definition = await prisma.workflowDefinition.update({
         where: { id },
-        data: {
-          ...(name && { name }),
-          ...(description !== undefined && { description }),
-          ...(stepsJson && { stepsJson }),
-        },
+        data: validatedData,
       });
 
+      logger.info({ definitionId: id }, 'Updated workflow definition');
       return { definition };
-    } catch (error: any) {
-      if (error.code === 'P2025') {
-        reply.code(404);
-        return { error: 'Workflow definition not found' };
-      }
-      throw error;
+    } catch (error) {
+      handleError(error, reply);
     }
   });
 
   // Delete a workflow definition
-  fastify.delete<{ Params: { id: string } }>(
-    '/definitions/:id',
-    async (request, reply) => {
+  fastify.delete<{ Params: { id: string } }>('/definitions/:id', async (request, reply) => {
+    try {
       const { id } = request.params;
 
-      try {
-        await prisma.workflowDefinition.delete({
-          where: { id },
-        });
+      await prisma.workflowDefinition.delete({
+        where: { id },
+      });
 
-        return { success: true };
-      } catch (error: any) {
-        if (error.code === 'P2025') {
-          reply.code(404);
-          return { error: 'Workflow definition not found' };
-        }
-        throw error;
-      }
+      logger.info({ definitionId: id }, 'Deleted workflow definition');
+      return { success: true };
+    } catch (error) {
+      handleError(error, reply);
     }
-  );
+  });
 }

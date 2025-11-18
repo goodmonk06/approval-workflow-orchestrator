@@ -1,6 +1,9 @@
 import { FastifyInstance } from 'fastify';
-import { PrismaClient, TaskStatus } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 import { WorkflowEngine } from '../services/workflow-engine';
+import { decideTaskSchema, getTasksQuerySchema } from '../lib/validation';
+import { handleError, NotFoundError } from '../lib/errors';
+import { logger } from '../lib/logger';
 
 export async function tasksRoutes(
   fastify: FastifyInstance,
@@ -11,24 +14,24 @@ export async function tasksRoutes(
   fastify.get<{
     Querystring: {
       email: string;
-      status?: TaskStatus;
+      status?: string;
     };
   }>('/tasks', async (request, reply) => {
-    const { email, status } = request.query;
+    try {
+      const validatedQuery = getTasksQuerySchema.parse(request.query);
 
-    if (!email) {
-      reply.code(400);
-      return { error: 'email query parameter is required' };
+      const tasks = await engine.getTasksForUser(validatedQuery.email, validatedQuery.status);
+
+      logger.info({ email: validatedQuery.email, count: tasks.length }, 'Retrieved user tasks');
+      return { tasks };
+    } catch (error) {
+      handleError(error, reply);
     }
-
-    const tasks = await engine.getTasksForUser(email, status);
-    return { tasks };
   });
 
   // Get a specific task
-  fastify.get<{ Params: { id: string } }>(
-    '/tasks/:id',
-    async (request, reply) => {
+  fastify.get<{ Params: { id: string } }>('/tasks/:id', async (request, reply) => {
+    try {
       const { id } = request.params;
       const task = await prisma.approvalTask.findUnique({
         where: { id },
@@ -42,13 +45,15 @@ export async function tasksRoutes(
       });
 
       if (!task) {
-        reply.code(404);
-        return { error: 'Task not found' };
+        throw new NotFoundError('Approval task', id);
       }
 
+      logger.info({ taskId: id }, 'Retrieved approval task');
       return { task };
+    } catch (error) {
+      handleError(error, reply);
     }
-  );
+  });
 
   // Approve or reject a task
   fastify.post<{
@@ -58,16 +63,11 @@ export async function tasksRoutes(
       comment?: string;
     };
   }>('/tasks/:id/decide', async (request, reply) => {
-    const { id } = request.params;
-    const { decision, comment } = request.body;
-
-    if (!decision || !['approved', 'rejected'].includes(decision)) {
-      reply.code(400);
-      return { error: 'decision must be "approved" or "rejected"' };
-    }
-
     try {
-      await engine.processTaskDecision(id, decision, comment);
+      const { id } = request.params;
+      const validatedData = decideTaskSchema.parse(request.body);
+
+      await engine.processTaskDecision(id, validatedData.decision, validatedData.comment);
 
       // Return updated task
       const task = await prisma.approvalTask.findUnique({
@@ -81,10 +81,14 @@ export async function tasksRoutes(
         },
       });
 
+      logger.info(
+        { taskId: id, decision: validatedData.decision },
+        'Processed task decision'
+      );
+
       return { task };
-    } catch (error: any) {
-      reply.code(400);
-      return { error: error.message };
+    } catch (error) {
+      handleError(error, reply);
     }
   });
 }
