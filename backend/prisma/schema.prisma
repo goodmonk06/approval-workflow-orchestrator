@@ -1,0 +1,63 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model WorkflowDefinition {
+  id          String             @id @default(cuid())
+  key         String             @unique
+  name        String
+  description String?
+  stepsJson   Json               // Array of steps with type(serial/parallel), approverRole or email
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+  instances   WorkflowInstance[]
+
+  @@map("workflow_definitions")
+}
+
+model WorkflowInstance {
+  id              String               @id @default(cuid())
+  definitionId    String
+  externalRefJson Json                 // External reference data (e.g., {type: "purchase_request", id: "PR-123"})
+  status          WorkflowStatus       @default(RUNNING)
+  createdAt       DateTime             @default(now())
+  completedAt     DateTime?
+  definition      WorkflowDefinition   @relation(fields: [definitionId], references: [id])
+  tasks           ApprovalTask[]
+
+  @@map("workflow_instances")
+}
+
+model ApprovalTask {
+  id             String         @id @default(cuid())
+  instanceId     String
+  stepIndex      Int            // Which step in the workflow this belongs to
+  assigneeEmail  String
+  status         TaskStatus     @default(PENDING)
+  decidedAt      DateTime?
+  comment        String?
+  createdAt      DateTime       @default(now())
+  instance       WorkflowInstance @relation(fields: [instanceId], references: [id])
+
+  @@map("approval_tasks")
+}
+
+enum WorkflowStatus {
+  RUNNING
+  COMPLETED
+  REJECTED
+}
+
+enum TaskStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
